@@ -6,6 +6,7 @@ const { MoneyError, toCents, fromCents } = require("./moneyService");
 const { manhattanAuthorizationExpiration } = require("./authorizationExpiration");
 const { QuoteError } = require("./paymentQuoteService");
 const validation = require("../../client/js/validation");
+const { authorizationIdentifier, isUsableAuthorizationToken } = require("./authorizationIdentifier");
 
 class PaymentError extends Error {
     constructor(code, message, statusCode = 400, outcome = "rejected", orderId) {
@@ -55,7 +56,7 @@ function decision(result, order, request, currentTime) {
         const record = { token: typeof result.authorizationToken === "string" ? result.authorizationToken : null,
             amount, expiry: typeof result.tokenExpirationDate === "string" ? result.tokenExpirationDate : null, result: "Success" };
         let code = null;
-        if (typeof record.token !== "string" || !record.token || /[\s\x00-\x1f\x7f]/u.test(record.token) || record.token.length > 4096) {
+        if (!isUsableAuthorizationToken(record.token)) {
             record.token = null;
             code = "INVALID_AUTHORIZATION_TOKEN";
         }
@@ -114,10 +115,12 @@ async function createPayment(input, { database, gateway, quotes, now = Date.now 
             const currentTime = time(now), selected = decision(result, order, request, currentTime);
             if (selected.record) {
                 const record = selected.record;
+                const identifier = record.result === "Success" ? authorizationIdentifier(order.orderId, record.token) : null;
+                if (selected.body.success && identifier === null) throw new Error("Approved authorization identifier could not be created.");
                 const saved = await tx.run(`INSERT INTO PaymentAuthorizations
-                    (OrderID, AuthorizationToken, AuthorizationAmount, TransactionDateTime, AuthExpirationDate, AuthorizationResult, CardType, CardLast4, FailureReason)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [order.orderId, record.token, record.amount, new Date(currentTime).toISOString(), record.expiry,
-                    record.result, request.cardType, request.cardLast4, selected.body.success ? null : selected.body.code]);
+                    (OrderID, AuthorizationToken, AuthorizationAmount, TransactionDateTime, AuthExpirationDate, AuthorizationResult, CardType, CardLast4, FailureReason, AuthorizationIdentifier)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [order.orderId, record.token, record.amount, new Date(currentTime).toISOString(), record.expiry,
+                    record.result, request.cardType, request.cardLast4, selected.body.success ? null : selected.body.code, identifier]);
                 if (saved.changes !== 1) throw new Error("Authorization record was not saved.");
             }
             const saved = await tx.run("UPDATE Orders SET OrderStatus = ? WHERE OrderID = ? AND OrderStatus = 'Pending'", [selected.body.status, order.orderId]);

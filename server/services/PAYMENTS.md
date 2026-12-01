@@ -226,3 +226,31 @@ these tests. Live authentication, provider response schemas/card-year convention
 normal expiration format, and real browser layout remain unverified. Confirm those
 with the gateway/team before authorizing sandbox calls. Existing databases must be
 backed up consistently and their preserving migration approved before deployment.
+
+## Private authorization identifier — client section 3.4.5 / DB-06
+
+The client-required concatenation is persisted as PaymentAuthorizations.AuthorizationIdentifier.
+AuthorizationToken continues to store the exact accepted provider token. The pure
+server-side helper forms the identifier from the stored OrderID, one underscore,
+and that token; it never uses the temporary OAuth token. Browser-supplied identifiers
+are rejected by the existing request allowlist.
+
+During the existing result transaction, each stored provider-reported Success with
+a usable token receives the identifier in the same insert as the token, amount,
+transaction timestamp and raw expiration. Confirmed success is returned only after
+this and the order-status update commit. A provider-reported approval held in
+Payment Review may have an identifier: this never promotes its status, clears its
+failure reason, or permits settlement. Declines and records with unusable tokens
+receive NULL. Transport failures without an authorization row remain unchanged.
+
+Both the raw token and the combined identifier are excluded from payment, order-list,
+order-detail and settlement responses and frontend state. The dashboard still uses
+HasAuthorizationToken. No gateway or frontend contract changes are required.
+Migration 4 can derive identifiers for eligible historical records without changing
+their raw token or other historical values; see the database migration documentation.
+
+The DB-06 regression uses controlled synthetic approvals to check the OrderID,
+transaction timestamp, raw provider token, actual amount, raw expiration and exact
+required identifier together, plus absence of full PAN/CVV in storage and private
+identifier non-exposure in public responses. This is automated mock evidence, not
+new external-provider verification. The final Milestone report is not edited here.

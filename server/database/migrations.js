@@ -3,7 +3,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
+const { authorizationIdentifier } = require("../services/authorizationIdentifier");
 const schema = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
 const definitions = new Map([...schema.matchAll(/CREATE TABLE IF NOT EXISTS (\w+) \([\s\S]*?\n\);/g)]
     .map((match) => [match[1], match[0]]));
@@ -120,6 +121,7 @@ async function inspectBase(db, version) {
         requireColumns(info, columns, name);
         if (name === "Settlements" && version >= 3) inspectReasonColumn(info);
         if (name !== "PaymentAuthorizations") continue;
+        if (version >= 4) inspectIdentifierColumn(info);
         const token = column(info, "AuthorizationToken");
         if (info.columns.some((item) => item.hidden) || token.pk) {
             throw failure("DB_MIGRATION_UNSUPPORTED", "Generated/hidden authorization columns or token primary keys need a reviewed migration.");
@@ -212,6 +214,45 @@ async function settlementReasonMigration(db) {
     inspectReasonColumn(await table(db, "Settlements"));
 }
 
+function inspectIdentifierColumn(info) {
+    const identifier = column(info, "AuthorizationIdentifier");
+    if (!identifier || identifier.type.toUpperCase() !== "TEXT" || identifier.notnull || identifier.pk || identifier.hidden) {
+        throw failure("DB_SCHEMA_VERSION_MISMATCH", "Authorization identifier must be a nullable TEXT column.");
+    }
+}
+async function authorizationIdentifierMigration(db) {
+    const info = await table(db, "PaymentAuthorizations");
+    if (!column(info, "AuthorizationIdentifier")) {
+        await db.run("ALTER TABLE " + quote(info.name) + " ADD COLUMN AuthorizationIdentifier TEXT");
+    }
+    inspectIdentifierColumn(await table(db, "PaymentAuthorizations"));
+    const rows = await db.all(`SELECT CAST(pa.AuthorizationID AS TEXT) AS RecordID,
+        pa.OrderID, pa.AuthorizationToken, pa.AuthorizationResult, pa.AuthorizationIdentifier,
+        EXISTS(SELECT 1 FROM Orders o WHERE o.OrderID = pa.OrderID) AS HasOrder
+        FROM PaymentAuthorizations pa ORDER BY pa.AuthorizationID`);
+    const pending = [];
+    for (const row of rows) {
+        const expected = row.AuthorizationResult === "Success" && row.HasOrder === 1
+            ? authorizationIdentifier(row.OrderID, row.AuthorizationToken) : null;
+        if (row.AuthorizationIdentifier != null && row.AuthorizationIdentifier !== expected) {
+            throw failure("DB_MIGRATION_IDENTIFIER_CONFLICT", "An existing authorization identifier requires review; no values were overwritten.");
+        }
+        if (row.AuthorizationIdentifier == null && expected !== null) pending.push([expected, row.RecordID]);
+    }
+    if (pending.length) {
+        // Updating legacy rows must not activate unknown business/audit side effects.
+        const triggers = await db.all("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? COLLATE NOCASE", [info.name]);
+        if (triggers.some(row => {
+            const parts = tokens(row.sql); const begin = parts.findIndex(part => part.text.toUpperCase() === "BEGIN");
+            return parts.slice(0, begin < 0 ? parts.length : begin).some(part => part.text.toUpperCase() === "UPDATE");
+        })) throw failure("DB_MIGRATION_UNSUPPORTED", "Authorization update triggers require review before identifier backfill.");
+    }
+    for (const [value, recordId] of pending) {
+        const result = await db.run("UPDATE " + quote(info.name) + " SET AuthorizationIdentifier=? WHERE AuthorizationID=? AND AuthorizationIdentifier IS NULL", [value, recordId]);
+        if (result.changes !== 1) throw failure("DB_MIGRATION_IDENTIFIER_WRITE", "Identifier backfill did not update exactly one row.");
+    }
+}
+
 async function foreignKeyState(db) {
     const rows = await db.all('SELECT "table", CAST(rowid AS TEXT) AS rowid, parent, fkid FROM pragma_foreign_key_check');
     return rows.map((row) => JSON.stringify([row.table, row.rowid, row.parent, row.fkid])).sort();
@@ -256,6 +297,11 @@ async function migrateDatabase(db, seed = async () => {}) {
             await settlementReasonMigration(db);
             await db.run("PRAGMA user_version = 3");
             appliedVersions.push(3);
+        }
+        if (version < 4) {
+            await authorizationIdentifierMigration(db);
+            await db.run("PRAGMA user_version = 4");
+            appliedVersions.push(4);
         }
         await seed(db);
         await inspectBase(db, CURRENT_SCHEMA_VERSION);
