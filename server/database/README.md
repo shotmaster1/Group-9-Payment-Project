@@ -2,7 +2,7 @@
 
 `database.js` owns connections, readiness, Promise helpers, and managed transactions.
 `db.js` re-exports the same lazy default facade for existing imports. `migrations.js`
-upgrades supported schemas and `schema.sql` mirrors the current version-3 structure.
+upgrades supported schemas and `schema.sql` mirrors the current version-4 structure.
 
 ## Connection configuration
 
@@ -27,10 +27,11 @@ unversioned, not empty: existing tables and records are inspected before upgradi
 | 1 | Add `PaymentAuthorizations.FailureReason` if absent and make `AuthorizationToken` nullable if necessary |
 | 2 | Add snapshot-based `OrderItems`, without backfilling unknown historical items |
 | 3 | Add nullable Settlements.UnderSettlementReason; historical reasons remain NULL |
+| 4 | Add private nullable PaymentAuthorizations.AuthorizationIdentifier and backfill eligible stored approvals |
 
 Migration decisions are made after acquiring `BEGIN IMMEDIATE`. Pending migrations,
 seed inserts, and version increments commit together. An error rolls all of them
-back. Reopening version 3 validates the schema and skips all applied migration steps.
+back. Reopening version 4 validates the schema and skips all applied migration steps.
 A fresh database follows the same version sequence, creates all five application
 tables, and seeds the original five products only when Products is empty.
 New seeds use `/img/p1.png` through `/img/p5.png`, matching storefront PR #4.
@@ -43,8 +44,8 @@ The initializer returns a report through `await db.ready`:
 // Example for a supported legacy version-zero database:
 {
     fromVersion: 0,
-    toVersion: 3,
-    appliedVersions: [1, 2, 3],
+    toVersion: 4,
+    appliedVersions: [1, 2, 3, 4],
     existingForeignKeyViolations: 0
 }
 ```
@@ -188,3 +189,39 @@ Initialization automatically runs pending migrations on the selected database.
 Use disposable databases during feature verification; deployment to an existing
 demo or project database requires a separately approved consistent backup and
 migration. Do not launch feature code against those protected databases during tests.
+
+## Authorization identifier migration (version 4)
+
+Section 3.4.5 of the client description requires the concatenated authorization
+identifier. AuthorizationToken remains the exact accepted provider-issued token;
+AuthorizationIdentifier stores `OrderID + "_" + AuthorizationToken` separately.
+Neither field is an OAuth access token. AuthorizationID remains the primary key.
+The identifier is private metadata, not a key for parsing, a uniqueness guarantee,
+or evidence of checkout success or settlement eligibility. It contains the raw token
+and must receive the same protection. Underscores in either component are preserved.
+
+Version 4 adds one nullable TEXT column without rebuilding the authorization table
+or adding uniqueness constraints. Within the preserving migration transaction,
+backfill considers rows whose AuthorizationResult is exactly Success, whose OrderID
+is nonblank text referencing an existing order, and whose token is nonempty text,
+at most 4096 characters, without whitespace/control characters. Exact stored values
+are concatenated without trimming, hashing, normalizing or truncating. Current
+expiration/order status does not limit historical derivation; no existing status,
+amount, expiration, token, failure reason or relationship is modified. Failed rows,
+unusable tokens and missing order links remain NULL. This reconstructs recorded
+metadata; it does not authenticate legacy approvals or detect fake-success history.
+
+A matching preexisting identifier is retained. A conflicting value or incompatible
+column causes rollback for review rather than replacement. Pending backfill on a
+table with an UPDATE trigger fails closed before invoking possible legacy business
+side effects. Historical IDs are addressed as text to avoid JavaScript integer
+rounding. Every backfill update must affect one row; failures roll back the new
+column, updates and version together. Reopening a valid v4 database does not backfill
+again. Direct/manual SQL imports bypass normal payment persistence and must not be
+assumed to generate identifiers automatically.
+
+Fresh databases use the v4 schema mirror. Existing supported versions apply their
+pending migrations in one transaction. Version-4 databases need the compatible
+nullable column; mismatches and newer versions fail closed. Do not run feature
+verification or this migration against a project/demo database without a separately
+approved backup and deployment step. Feature tests use only disposable databases.

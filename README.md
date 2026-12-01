@@ -72,7 +72,7 @@ this code.** Do not delete it to resolve a mismatch. PRAGMA user_version migrati
 preserve supported historical records, primary keys, relationships, duplicate
 histories and product image paths. Version zero does not mean empty.
 
-The version-3 schema contains Products, Orders, PaymentAuthorizations, Settlements,
+The version-4 schema contains Products, Orders, PaymentAuthorizations, Settlements,
 and historical-snapshot OrderItems. AuthorizationToken is nullable and FailureReason
 exists. Empty Products receive five PNG-based seeds; existing product prices and
 PNG/JPG/custom image paths are not overwritten. No historical items are invented.
@@ -248,3 +248,18 @@ Migration 3 adds nullable Settlements.UnderSettlementReason while preserving exi
 history. Do not run feature verification against a project or persistent demo database;
 tests use disposable SQLite databases. See the [settlement contract](server/services/SETTLEMENTS.md)
 and [database migration documentation](server/database/README.md).
+
+## Client authorization identifier (DB-06)
+
+The backend stores the section 3.4.5 identifier in private
+PaymentAuthorizations.AuthorizationIdentifier as `OrderID + "_" + AuthorizationToken`.
+The provider-issued token is preserved separately without transformation. This
+identifier is generated during authorization persistence and excluded from public
+responses alongside the raw token. Dashboard and settlement behavior are unchanged.
+Migration 4 adds the nullable column and backfills eligible stored Success records;
+failed/unusable/orphaned records remain NULL, and historical payment status is never
+changed. Backfill cannot establish whether a legacy token came from a real provider.
+See the [payment contract](server/services/PAYMENTS.md) and
+[preserving migration rules](server/database/README.md) for details and deployment
+limitations. The feature is verified with disposable databases and mocked gateway
+responses; applying migration 4 to any persistent database requires separate approval.

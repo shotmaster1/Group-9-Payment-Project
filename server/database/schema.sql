@@ -1,4 +1,4 @@
--- Current schema: version 3. user_version is managed by migrations.js.
+-- Current schema: version 4. user_version is managed by migrations.js.
 CREATE TABLE IF NOT EXISTS Products (
     ProductID INTEGER PRIMARY KEY AUTOINCREMENT,
     Name TEXT NOT NULL,
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS PaymentAuthorizations (
     AuthorizationID INTEGER PRIMARY KEY AUTOINCREMENT,
     OrderID TEXT NOT NULL,
     AuthorizationToken TEXT,
+    AuthorizationIdentifier TEXT,
     AuthorizationAmount REAL NOT NULL,
     TransactionDateTime TEXT NOT NULL,
     AuthExpirationDate TEXT,

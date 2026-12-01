@@ -197,3 +197,8 @@ Settlement history includes the persisted nullable UnderSettlementReason introdu
 by migration 3. Historical NULL means no reason was recorded; queries do not infer
 or backfill a reason. The warehouse renders these recorded details for settled
 orders as well as showing the committed response after a new settlement.
+
+AuthorizationIdentifier (migration 4) is private metadata containing the provider
+token. The explicit collection and detail projections exclude it as well as the
+raw AuthorizationToken. The public HasAuthorizationToken boolean and the existing
+query/warehouse contracts remain unchanged.

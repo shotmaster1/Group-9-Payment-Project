@@ -10,7 +10,7 @@ const sqlite3 = require("sqlite3");
 const { createDatabase } = require("../server/database/database");
 const { CURRENT_SCHEMA_VERSION, migrateDatabase } = require("../server/database/migrations");
 const schema = fs.readFileSync(path.join(__dirname, "../server/database/schema.sql"), "utf8");
-const baseSchema = schema.slice(0, schema.indexOf("-- Snapshot values")).replace("    UnderSettlementReason TEXT,\n", "");
+const baseSchema = schema.slice(0, schema.indexOf("-- Snapshot values")).replace("    UnderSettlementReason TEXT,\n", "").replace("    AuthorizationIdentifier TEXT,\n", "");
 const itemSchema = schema.slice(schema.indexOf("CREATE TABLE IF NOT EXISTS OrderItems"));
 const quote = (name) => '"' + name.replace(/"/g, '""') + '"';
 const digest = (filename) => createHash("sha256").update(fs.readFileSync(filename)).digest("hex");
@@ -102,12 +102,12 @@ async function assertHistoricalRows(db, before, authName = "PaymentAuthorization
     }
 }
 
-test("fresh initialization applies v1/v2/v3 and matches the schema mirror", async (t) => {
+test("fresh initialization applies v1/v2/v3/v4 and matches the schema mirror", async (t) => {
     const f = fixture(t);
     const db = f.open();
-    assert.deepEqual(await db.ready, { fromVersion: 0, toVersion: 3, appliedVersions: [1, 2, 3], existingForeignKeyViolations: 0 });
-    assert.equal(CURRENT_SCHEMA_VERSION, 3);
-    assert.equal((await db.getAsync("PRAGMA user_version")).user_version, 3);
+    assert.deepEqual(await db.ready, { fromVersion: 0, toVersion: 4, appliedVersions: [1, 2, 3, 4], existingForeignKeyViolations: 0 });
+    assert.equal(CURRENT_SCHEMA_VERSION, 4);
+    assert.equal((await db.getAsync("PRAGMA user_version")).user_version, 4);
     assert.equal((await db.getAsync("SELECT COUNT(*) AS count FROM Products")).count, 5);
     assert.equal((await db.getAsync("SELECT COUNT(*) AS count FROM OrderItems")).count, 0);
     const mirrored = fixture(t);
@@ -158,7 +158,7 @@ test("nullable token and FailureReason work, retaining IDs, extra columns, const
 test("already-nullable v0 adds only FailureReason and preserves existing metadata", async (t) => {
     const f = fixture(t); await legacy(f.filename, { tokenNullable: true });
     const rootPage = await withRaw(f.filename, (db) => db.get("SELECT rootpage FROM sqlite_master WHERE name='PaymentAuthorizations'"));
-    const db = f.open(); assert.deepEqual((await db.ready).appliedVersions, [1, 2, 3]);
+    const db = f.open(); assert.deepEqual((await db.ready).appliedVersions, [1, 2, 3, 4]);
     assert.equal((await db.getAsync("SELECT rootpage FROM sqlite_master WHERE name='PaymentAuthorizations'")).rootpage, rootPage.rootpage);
     assert.equal((await db.getAsync("SELECT COUNT(*) AS count FROM PaymentAuthorizations")).count, 18);
     assert.equal((await db.getAsync("SELECT COUNT(*) AS count FROM sqlite_master WHERE name IN ('SyntheticAuthByOrder','SyntheticAuthAudit')")).count, 2);
@@ -188,7 +188,7 @@ test("version 1 applies OrderItems and settlement reason migrations", async (t) 
     const f = fixture(t); await legacy(f.filename, { tokenNullable: true, failureReason: true, version: 1 });
     const before = await withRaw(f.filename, snapshot);
     const db = f.open();
-    assert.deepEqual((await db.ready).appliedVersions, [2, 3]);
+    assert.deepEqual((await db.ready).appliedVersions, [2, 3, 4]);
     await assertHistoricalRows(db, before);
     assert.equal((await db.getAsync("SELECT COUNT(*) AS count FROM OrderItems")).count, 0);
 });
@@ -201,7 +201,7 @@ test("reopening migrated databases is idempotent and does not rewrite schema or 
     for (let i = 0; i < 2; i++) {
         const db = f.open();
         assert.deepEqual((await db.ready).appliedVersions, []);
-        assert.equal((await db.ready).fromVersion, 3);
+        assert.equal((await db.ready).fromVersion, 4);
         await db.closeAsync();
     }
     assert.deepEqual(await withRaw(f.filename, snapshot), before);
@@ -212,8 +212,8 @@ test("concurrent initializers inspect versions under the same write lock", async
     const f = fixture(t); await legacy(f.filename);
     const first = f.open(); const second = f.open();
     const reports = await Promise.all([first.ready, second.ready]);
-    assert.deepEqual(reports.map((row) => row.fromVersion).sort(), [0, 3]);
-    assert.deepEqual(reports.map((row) => row.appliedVersions.length).sort(), [0, 3]);
+    assert.deepEqual(reports.map((row) => row.fromVersion).sort(), [0, 4]);
+    assert.deepEqual(reports.map((row) => row.appliedVersions.length).sort(), [0, 4]);
     assert.equal((await second.getAsync("SELECT COUNT(*) AS count FROM Products")).count, 5);
     assert.equal((await second.getAsync("SELECT COUNT(*) AS count FROM PaymentAuthorizations")).count, 18);
 });
@@ -265,7 +265,7 @@ test("failed order/item transactions leave no partial order or snapshots", async
 });
 
 test("failures after every version increment roll back rows/schema/metadata/version and restore settings", async (t) => {
-    for (const version of [1, 2, 3]) {
+    for (const version of [1, 2, 3, 4]) {
         const f = fixture(t); await legacy(f.filename);
         await withRaw(f.filename, async (raw) => {
             const before = await snapshot(raw);
@@ -279,13 +279,13 @@ test("failures after every version increment roll back rows/schema/metadata/vers
             assert.equal((await raw.get("PRAGMA foreign_keys")).foreign_keys, 1);
             assert.equal((await raw.get("PRAGMA legacy_alter_table")).legacy_alter_table, 0);
             assert.equal((await raw.get("SELECT COUNT(*) AS count FROM SyntheticAuthView")).count, 18);
-            assert.deepEqual((await migrateDatabase(raw)).appliedVersions, [1, 2, 3]);
+            assert.deepEqual((await migrateDatabase(raw)).appliedVersions, [1, 2, 3, 4]);
         });
     }
 });
 
 test("unsupported future and negative versions fail without changing any database bytes", async (t) => {
-    for (const version of [-1, 4, 99]) {
+    for (const version of [-1, 5, 99]) {
         const f = fixture(t); await legacy(f.filename, { version }); const before = digest(f.filename);
         const db = f.open(); await assert.rejects(db.ready, { code: "DB_SCHEMA_VERSION_UNSUPPORTED" });
         await assert.rejects(db.getAsync("SELECT 1"), { code: "DB_SCHEMA_VERSION_UNSUPPORTED" });
@@ -383,8 +383,8 @@ test("v2 reason migration preserves duplicate histories, IDs, relationships and 
         "CREATE TRIGGER SettlementAudit AFTER INSERT ON Settlements BEGIN SELECT NEW.SettlementID; END;"));
     const before = await withRaw(f.filename, snapshot);
     const db = f.open();
-    assert.deepEqual((await db.ready).appliedVersions, [3]); await assertHistoricalRows(db, before);
-    assert.equal((await db.getAsync("PRAGMA user_version")).user_version, 3);
+    assert.deepEqual((await db.ready).appliedVersions, [3, 4]); await assertHistoricalRows(db, before);
+    assert.equal((await db.getAsync("PRAGMA user_version")).user_version, 4);
     for (const name of ["SettlementByOrder", "SettlementAudit"]) {
         assert.equal((await db.getAsync("SELECT sql FROM sqlite_master WHERE name=?", [name])).sql,
             before.objects.find(row => row.name === name).sql);
@@ -415,4 +415,122 @@ test("version 3 with a missing reason column fails without rebuilding historical
     const f = fixture(t); await legacy(f.filename, { tokenNullable: true, failureReason: true, version: 3 });
     await withRaw(f.filename, db => db.exec(itemSchema)); const before = digest(f.filename); const db = f.open();
     await assert.rejects(db.ready, { code: "DB_SCHEMA_VERSION_MISMATCH" }); await db.closeAsync(); assert.equal(digest(f.filename), before);
+});
+
+async function legacyV3(filename) {
+    await legacy(filename, { tokenNullable: true, failureReason: true, version: 3 });
+    await withRaw(filename, db => db.exec(itemSchema + "ALTER TABLE Settlements ADD COLUMN UnderSettlementReason TEXT;"));
+}
+
+test("v4 backfills exact identifiers while preserving history, duplicates, IDs and metadata", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, async db => {
+        await db.run("UPDATE PaymentAuthorizations SET AuthorizationToken='SYNTHETIC_Δ/+=_Case' WHERE AuthorizationID IN (10,170)");
+        await db.run("UPDATE Settlements SET UnderSettlementReason='Damaged items' WHERE SettlementID=10");
+    });
+    const before = await withRaw(f.filename, snapshot);
+    const db = f.open(); assert.deepEqual(await db.ready, { fromVersion: 3, toVersion: 4, appliedVersions: [4], existingForeignKeyViolations: 0 });
+    await assertHistoricalRows(db, before);
+    const rows = await db.allAsync("SELECT * FROM PaymentAuthorizations ORDER BY AuthorizationID");
+    assert.equal(rows.length, 18);
+    for (const row of rows) assert.equal(row.AuthorizationIdentifier, row.AuthorizationResult === "Success" ? row.OrderID + "_" + row.AuthorizationToken : null);
+    const duplicates = rows.filter(x => [10, 170].includes(x.AuthorizationID));
+    assert.equal(duplicates[0].AuthorizationIdentifier, duplicates[1].AuthorizationIdentifier);
+    assert.notEqual(duplicates[0].AuthorizationID, duplicates[1].AuthorizationID);
+    assert.equal((await db.getAsync("SELECT seq FROM sqlite_sequence WHERE name='PaymentAuthorizations'")).seq, 900);
+    for (const item of before.objects.filter(x => ["index", "trigger", "view"].includes(x.type))) {
+        assert.equal((await db.getAsync("SELECT sql FROM sqlite_master WHERE name=?", [item.name])).sql, item.sql);
+    }
+    assert.deepEqual(await db.allAsync("PRAGMA foreign_key_check"), []);
+    await db.closeAsync(); const stable = digest(f.filename); const again = f.open();
+    assert.deepEqual((await again.ready).appliedVersions, []); await again.closeAsync(); assert.equal(digest(f.filename), stable);
+});
+
+test("v4 skips unusable, failed and orphaned records without modifying any original value", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, async db => {
+        const tokens = [null, "", " ", "has space", "a\nb", "x".repeat(4097), Buffer.from("SYNTHETIC-BLOB")];
+        for (const [i, token] of tokens.entries()) await db.run("INSERT INTO PaymentAuthorizations(AuthorizationID,OrderID,AuthorizationToken,AuthorizationAmount,TransactionDateTime,AuthExpirationDate,AuthorizationResult) VALUES (?,?,?,?,?,'2000-01-01','Success')", [901+i, "SYN-ORDER-01", token, 1, "2000-01-01T00:00:"+i]);
+        await db.run("PRAGMA foreign_keys=OFF");
+        await db.run("INSERT INTO PaymentAuthorizations(AuthorizationID,OrderID,AuthorizationToken,AuthorizationAmount,TransactionDateTime,AuthorizationResult) VALUES (999,'MISSING','SYNTHETIC-ORPHAN',1,'2000-01-01','Success')");
+    });
+    const before = await withRaw(f.filename, snapshot); const db = f.open();
+    assert.equal((await db.ready).existingForeignKeyViolations, 1); await assertHistoricalRows(db, before);
+    const rows = await db.allAsync("SELECT AuthorizationIdentifier FROM PaymentAuthorizations WHERE AuthorizationID>=901 OR AuthorizationResult<>'Success'");
+    assert.ok(rows.length >= 8 && rows.every(x => x.AuthorizationIdentifier === null));
+    const existing = await db.getAsync("SELECT AuthorizationIdentifier,AuthExpirationDate FROM PaymentAuthorizations WHERE AuthorizationID=10");
+    assert.ok(existing.AuthorizationIdentifier); // Derivation does not depend on current expiration or order status.
+});
+
+test("v4 failure after backfill restores rows, schema, metadata and version 3", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, async db => {
+        const before = await snapshot(db);
+        await assert.rejects(migrateDatabase({ ...db, async run(sql, params) {
+            const result = await db.run(sql, params);
+            if (sql === "PRAGMA user_version = 4") throw new Error("Synthetic identifier migration fault");
+            return result;
+        } }), /Synthetic identifier migration fault/);
+        assert.deepEqual(await snapshot(db), before);
+        assert.equal((await db.get("PRAGMA foreign_keys")).foreign_keys, 1);
+    });
+});
+
+test("concurrent v4 initializers backfill once without losing historical authorizations", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    const first = f.open(), second = f.open(); const reports = await Promise.all([first.ready, second.ready]);
+    assert.deepEqual(reports.map(x => x.fromVersion).sort(), [3, 4]);
+    assert.equal(reports.filter(x => x.appliedVersions.includes(4)).length, 1);
+    assert.equal((await first.getAsync("SELECT count(*) AS n FROM PaymentAuthorizations WHERE AuthorizationIdentifier IS NOT NULL")).n, 9);
+});
+
+test("matching preexisting identifiers are preserved and null eligible rows are backfilled", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, async db => {
+        await db.run("ALTER TABLE PaymentAuthorizations ADD COLUMN AuthorizationIdentifier TEXT");
+        await db.run("UPDATE PaymentAuthorizations SET AuthorizationIdentifier=OrderID || '_' || AuthorizationToken WHERE AuthorizationID=10");
+    });
+    const before = await withRaw(f.filename, db => db.get("SELECT AuthorizationIdentifier FROM PaymentAuthorizations WHERE AuthorizationID=10"));
+    const db = f.open(); assert.deepEqual((await db.ready).appliedVersions, [4]);
+    assert.equal((await db.getAsync("SELECT AuthorizationIdentifier FROM PaymentAuthorizations WHERE AuthorizationID=10")).AuthorizationIdentifier, before.AuthorizationIdentifier);
+    assert.equal((await db.getAsync("SELECT count(*) AS n FROM PaymentAuthorizations WHERE AuthorizationIdentifier IS NOT NULL")).n, 9);
+});
+
+test("conflicting existing identifiers fail closed without overwriting data", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, async db => {
+        await db.run("ALTER TABLE PaymentAuthorizations ADD COLUMN AuthorizationIdentifier TEXT");
+        await db.run("UPDATE PaymentAuthorizations SET AuthorizationIdentifier='SYNTHETIC-CONFLICT' WHERE AuthorizationID=10");
+    });
+    const before = await withRaw(f.filename, snapshot); const db = f.open();
+    await assert.rejects(db.ready, { code: "DB_MIGRATION_IDENTIFIER_CONFLICT" }); await db.closeAsync();
+    assert.deepEqual(await withRaw(f.filename, snapshot), before);
+});
+
+test("authorization update triggers cause backfill to stop before any side effects", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, db => db.exec("CREATE TRIGGER LegacyAuthUpdate AFTER UPDATE ON PaymentAuthorizations BEGIN UPDATE Orders SET OrderStatus='Settled' WHERE OrderID=NEW.OrderID; END;"));
+    const before = await withRaw(f.filename, snapshot); const db = f.open();
+    await assert.rejects(db.ready, { code: "DB_MIGRATION_UNSUPPORTED" }); await db.closeAsync();
+    assert.deepEqual(await withRaw(f.filename, snapshot), before);
+});
+
+test("v4 schema validation fails safely for missing or incompatible identifier columns", async t => {
+    for (const definition of [null, "AuthorizationIdentifier INTEGER", "AuthorizationIdentifier TEXT NOT NULL DEFAULT 'synthetic'"]) {
+        const f = fixture(t); await legacyV3(f.filename);
+        await withRaw(f.filename, async db => {
+            if (definition) await db.run("ALTER TABLE PaymentAuthorizations ADD COLUMN " + definition);
+            await db.run("PRAGMA user_version=4");
+        });
+        const before = digest(f.filename); const db = f.open(); await assert.rejects(db.ready, { code: "DB_SCHEMA_VERSION_MISMATCH" });
+        await db.closeAsync(); assert.equal(digest(f.filename), before);
+    }
+});
+
+test("v4 backfill addresses large historical authorization IDs exactly as text", async t => {
+    const f = fixture(t); await legacyV3(f.filename);
+    await withRaw(f.filename, db => db.run("INSERT INTO PaymentAuthorizations(AuthorizationID,OrderID,AuthorizationToken,AuthorizationAmount,TransactionDateTime,AuthorizationResult) VALUES (9007199254740993,'SYN-ORDER-01','SYNTHETIC-LARGE-ID',1,'1990-01-01','Success')"));
+    const db = f.open(); await db.ready;
+    const row = await db.getAsync("SELECT CAST(AuthorizationID AS TEXT) AS ExactID,AuthorizationToken,AuthorizationIdentifier FROM PaymentAuthorizations WHERE AuthorizationID=9007199254740993");
+    assert.deepEqual(row, { ExactID: "9007199254740993", AuthorizationToken: "SYNTHETIC-LARGE-ID", AuthorizationIdentifier: "SYN-ORDER-01_SYNTHETIC-LARGE-ID" });
 });
